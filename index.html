@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f6feb">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Batterien">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Hörgerät-Batterien – Laufzeit-Statistik</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--mut:#6a7585;--line:#dfe3e9;--acc:#1f6feb;--acc2:#e8f0fe;--ok:#1a7f4b;--warn:#b54708;--bad:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b212a;--ink:#e8ecf2;--mut:#98a3b3;--line:#2c3541;--acc:#6aa5ff;--acc2:#1d2a40;--ok:#4cc38a;--warn:#f0a35e;--bad:#f27d73}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{padding:14px 16px 6px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--mut);font-size:13px;margin-top:2px}
+nav{display:flex;gap:6px;padding:8px 12px;position:sticky;top:0;background:var(--bg);z-index:5}
+nav button{flex:1;padding:10px 6px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;font:inherit;font-weight:600}
+nav button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+main{padding:4px 12px 40px;max-width:720px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.card h2{font-size:16px;margin:0 0 10px}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+button.pri{width:100%;margin-top:14px;padding:13px;border:0;border-radius:12px;background:var(--acc);color:#fff;font:inherit;font-weight:700}
+button.sec{padding:9px 12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;font:inherit}
+button.dng{color:var(--bad)}
+button:disabled{opacity:.5}
+.act{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.big{font-size:22px;font-weight:700}
+.mut{color:var(--mut);font-size:13px}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;background:var(--acc2);color:var(--acc);font-size:12px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600;font-size:12px}
+.bar{height:10px;border-radius:5px;background:var(--acc);min-width:2px}
+.barrow{margin:8px 0}
+.barrow .t{display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px}
+.empty{color:var(--mut);text-align:center;padding:18px 6px}
+.item{border-top:1px solid var(--line);padding:10px 0}
+.item:first-of-type{border-top:0}
+dialog{border:0;border-radius:16px;padding:16px;width:min(92vw,420px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.note{font-size:12px;color:var(--mut);margin-top:8px}
+.warn{background:#fff4e5;color:#7a4a00;border:1px solid #f1d19b;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
+@media (prefers-color-scheme:dark){.warn{background:#3a2a10;color:#f0c27f;border-color:#6b4c1d}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hörgerät-Batterien</h1>
+  <div class="sub">Laufzeit je Batterietyp – Beginn und Ende der Aufzeichnung</div>
+</header>
+<nav id="nav">
+  <button data-t="rec" class="on">Aufzeichnung</button>
+  <button data-t="stat">Statistik</button>
+  <button data-t="hist">Verlauf</button>
+</nav>
+<main id="main"></main>
+
+<dialog id="dlg"></dialog>
+
+<script>
+(function(){
+"use strict";
+var SIZES=["10","312","13","675","anderes"];
+var REASONS=["Warnton / Batterie leer","Gerät ausgefallen","Vorzeitig gewechselt","Sonstiges"];
+var state={types:[],items:[]};
+var tab="rec";
+var store={mode:"memory",ref:null,uid:null,note:""};
+var saving=false,dirty=false;
+
+function uid(){return Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4)}
+function el(tag,attrs,kids){
+  var e=document.createElement(tag);
+  if(attrs)for(var k in attrs){
+    if(k==="text")e.textContent=attrs[k];
+    else if(k==="class")e.className=attrs[k];
+    else if(k.slice(0,2)==="on")e.addEventListener(k.slice(2),attrs[k]);
+    else if(attrs[k]!==false&&attrs[k]!==null&&attrs[k]!==undefined)e.setAttribute(k,attrs[k]);
+  }
+  (kids||[]).forEach(function(c){if(c==null)return;e.appendChild(typeof c==="string"?document.createTextNode(c):c)});
+  return e;
+}
+function pad(n){return n<10?"0"+n:""+n}
+function toInput(ms){var d=new Date(ms);return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+"T"+pad(d.getHours())+":"+pad(d.getMinutes())}
+function fromInput(v){var t=new Date(v).getTime();return isNaN(t)?null:t}
+function fmtDT(ms){var d=new Date(ms);return pad(d.getDate())+"."+pad(d.getMonth()+1)+"."+d.getFullYear()+" "+pad(d.getHours())+":"+pad(d.getMinutes())}
+function fmtDur(ms){
+  if(ms==null||isNaN(ms))return "–";
+  var h=Math.round(ms/3600000);
+  var d=Math.floor(h/24),r=h%24;
+  return d>0?(d+" T "+r+" h"):(r+" h");
+}
+function pausesOf(it){return it.pauses||(it.pauses=[])}
+function isPaused(it){var p=pausesOf(it);return it.end==null&&p.length>0&&p[p.length-1].to==null}
+function pauseMs(it,now){
+  var end=it.end!=null?it.end:now,sum=0;
+  pausesOf(it).forEach(function(p){
+    var a=Math.max(p.from,it.start),b=Math.min(p.to!=null?p.to:end,end);
+    if(b>a)sum+=b-a;
+  });
+  return sum;
+}
+function netMs(it,now){var end=it.end!=null?it.end:now;return Math.max(0,end-it.start-pauseMs(it,now))}
+function expiryMs(it){
+  if(!it.expiry)return null;
+  var m=/^(\d{4})-(\d{2})$/.exec(it.expiry);if(!m)return null;
+  return new Date(parseInt(m[1],10),parseInt(m[2],10),0,23,59).getTime();
+}
+function fmtExp(v){var m=/^(\d{4})-(\d{2})$/.exec(v||"");return m?m[2]+"/"+m[1]:"–"}
+function typeOf(id){return state.types.find(function(t){return t.id===id})}
+function typeLabel(t){if(!t)return "(gelöscht)";return (t.size?"Größe "+t.size:"")+(t.brand?" · "+t.brand:"")}
+
+/* ---------- Speicher ---------- */
+async function initStore(){
+  try{
+    var raw=localStorage.getItem("hg_batterien_v1");
+    if(raw){var o=JSON.parse(raw);state.types=o.types||[];state.items=o.items||[]}
+    store.mode="local";
+    try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
+  }catch(e){
+    store.mode="memory";
+    store.note="Speichern auf diesem Gerät nicht möglich – Daten gehen beim Schließen verloren. Bitte regelmäßig eine Sicherung herunterladen.";
+  }
+}
+function normalize(){state.items.forEach(function(i){pausesOf(i)})}
+async function save(){
+  dirty=true;
+  if(saving)return;
+  saving=true;
+  try{
+    while(dirty){
+      dirty=false;
+      var payload=JSON.parse(JSON.stringify({types:state.types,items:state.items}));
+      if(store.mode==="local"){
+        try{localStorage.setItem("hg_batterien_v1",JSON.stringify(payload))}
+        catch(e){store.mode="memory";store.note="Speichern fehlgeschlagen (Speicher voll oder gesperrt). Bitte sofort eine Sicherung herunterladen.";render()}
+      }
+    }
+  }finally{saving=false}
+}
+
+/* ---------- Statistik ---------- */
+function medianOf(a){var b=a.slice().sort(function(x,y){return x-y});return b.length%2?b[(b.length-1)/2]:(b[b.length/2-1]+b[b.length/2])/2}
+function done(){return state.items.filter(function(it){return it.end!=null&&it.end>it.start&&netMs(it,0)>0})}
+function stats(){
+  var by={};
+  done().forEach(function(it){(by[it.typeId]=by[it.typeId]||[]).push(it)});
+  return Object.keys(by).map(function(k){
+    var items=by[k],a=items.map(function(i){return netMs(i,0)});
+    var sum=a.reduce(function(s,x){return s+x},0);
+    var t=typeOf(k);
+    var rest=items.map(function(i){var e=expiryMs(i);return e?(e-i.start)/2629800000:null}).filter(function(x){return x!=null});
+    return{typeId:k,label:typeLabel(t),price:t&&t.price?t.price:null,n:a.length,avg:sum/a.length,med:medianOf(a),min:Math.min.apply(null,a),max:Math.max.apply(null,a),
+      cal:items.reduce(function(s,i){return s+(i.end-i.start)},0)/a.length,
+      rest:rest.length?rest.reduce(function(s,x){return s+x},0)/rest.length:null};
+  }).sort(function(x,y){return y.avg-x.avg});
+}
+function statsByExpiry(){
+  var by={};
+  done().forEach(function(it){
+    if(!it.expiry)return;
+    var key=it.typeId+"|"+it.expiry;(by[key]=by[key]||[]).push(netMs(it,0));
+  });
+  return Object.keys(by).map(function(k){
+    var p=k.split("|"),a=by[k];
+    return{label:typeLabel(typeOf(p[0])),exp:p[1],n:a.length,avg:a.reduce(function(s,x){return s+x},0)/a.length};
+  }).sort(function(x,y){return x.label<y.label?-1:x.label>y.label?1:(x.exp<y.exp?-1:1)});
+}
+
+/* ---------- Dialog ---------- */
+var dlg=document.getElementById("dlg");
+function openDlg(nodes){
+  dlg.textContent="";
+  nodes.forEach(function(n){dlg.appendChild(n)});
+  if(!dlg.open)dlg.showModal();
+}
+function closeDlg(){if(dlg.open)dlg.close()}
+
+function endDialog(it){
+  var endIn=el("input",{type:"datetime-local",value:toInput(Date.now())});
+  var rs=el("select",{},REASONS.map(function(r){return el("option",{value:r,text:r})}));
+  var err=el("div",{class:"warn",style:"display:none"});
+  openDlg([
+    el("h2",{text:"Aufzeichnung beenden"}),
+    el("div",{class:"mut",text:typeLabel(typeOf(it.typeId))+" · Start "+fmtDT(it.start)}),
+    el("label",{text:"Ende"}),endIn,
+    el("label",{text:"Grund"}),rs,
+    err,
+    el("div",{class:"row",style:"margin-top:14px"},[
+      el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+      el("button",{class:"pri",style:"margin-top:0",text:"Beenden",onclick:function(){
+        var e=fromInput(endIn.value);
+        if(e==null||e<=it.start){err.textContent="Das Ende muss nach dem Start liegen.";err.style.display="block";return}
+        var ps=pausesOf(it);if(ps.length&&ps[ps.length-1].to==null)ps[ps.length-1].to=Math.max(e,ps[ps.length-1].from);
+        it.end=e;it.reason=rs.value;save();closeDlg();render();
+      }})
+    ])
+  ]);
+}
+
+function editDialog(it){
+  var typeSel=el("select",{},state.types.map(function(t){var o=el("option",{value:t.id,text:typeLabel(t)});if(t.id===it.typeId)o.selected=true;return o}));
+  var s=el("input",{type:"datetime-local",value:toInput(it.start)});
+  var e=el("input",{type:"datetime-local",value:it.end!=null?toInput(it.end):""});
+  var rs=el("select",{},[el("option",{value:"",text:"–"})].concat(REASONS.map(function(r){var o=el("option",{value:r,text:r});if(it.reason===r)o.selected=true;return o})));
+  var note=el("input",{type:"text",value:it.note||"",maxlength:"200"});
+  var exp=el("input",{type:"month",value:it.expiry||""});
+  var err=el("div",{class:"warn",style:"display:none"});
+  var pbox=el("div",{});
+  var prow=[];
+  function addPRow(p){
+    var f=el("input",{type:"datetime-local",value:p.from?toInput(p.from):""});
+    var t=el("input",{type:"datetime-local",value:p.to!=null?toInput(p.to):""});
+    var rm=el("button",{class:"sec dng",type:"button",text:"✕","aria-label":"Pause entfernen"});
+    var row=el("div",{class:"row",style:"align-items:center;margin-bottom:6px"},[f,t,rm]);
+    row.style.display="flex";rm.style.flex="0 0 44px";
+    var rec={f:f,t:t,row:row,removed:false};
+    rm.addEventListener("click",function(){rec.removed=true;row.style.display="none"});
+    prow.push(rec);pbox.appendChild(row);
+  }
+  pausesOf(it).forEach(addPRow);
+  openDlg([
+    el("h2",{text:"Eintrag bearbeiten"}),
+    el("label",{text:"Typ"}),typeSel,
+    el("label",{text:"Start (Einlegen)"}),s,
+    el("label",{text:"Ende (leer lassen = läuft noch)"}),e,
+    el("label",{text:"Grund"}),rs,
+    el("label",{text:"Ablaufdatum (MHD) dieser Batterie"}),exp,
+    el("label",{text:"Notiz"}),note,
+    el("label",{text:"Pausen (Batterie hochgeklappt): von / bis – „bis“ leer = noch pausiert"}),pbox,
+    el("button",{class:"sec",type:"button",style:"margin-top:6px",text:"+ Pause hinzufügen",onclick:function(){addPRow({from:null,to:null})}}),
+    err,
+    el("div",{class:"row",style:"margin-top:14px"},[
+      el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+      el("button",{class:"pri",style:"margin-top:0",text:"Speichern",onclick:function(){
+        var sv=fromInput(s.value),ev=e.value?fromInput(e.value):null;
+        if(sv==null){err.textContent="Start fehlt.";err.style.display="block";return}
+        if(ev!=null&&ev<=sv){err.textContent="Das Ende muss nach dem Start liegen.";err.style.display="block";return}
+        var np=[];
+        for(var i=0;i<prow.length;i++){
+          if(prow[i].removed)continue;
+          var pf=fromInput(prow[i].f.value),pt=prow[i].t.value?fromInput(prow[i].t.value):null;
+          if(pf==null){err.textContent="Jede Pause braucht einen Beginn.";err.style.display="block";return}
+          if(pt!=null&&pt<=pf){err.textContent="Das Ende einer Pause muss nach ihrem Beginn liegen.";err.style.display="block";return}
+          np.push({from:pf,to:pt});
+        }
+        np.sort(function(a,b){return a.from-b.from});
+        for(var j=0;j<np.length-1;j++){if(np[j].to==null||np[j].to>np[j+1].from){err.textContent="Pausen dürfen sich nicht überschneiden, nur die letzte darf offen sein.";err.style.display="block";return}}
+        if(ev!=null&&np.length&&np[np.length-1].to==null)np[np.length-1].to=ev;
+        it.pauses=np;it.expiry=exp.value||"";
+        it.typeId=typeSel.value;it.start=sv;it.end=ev;it.reason=ev!=null?(rs.value||REASONS[0]):"";it.note=note.value.trim();
+        save();closeDlg();render();
+      }})
+    ])
+  ]);
+}
+
+function confirmDelete(it){
+  openDlg([
+    el("h2",{text:"Eintrag löschen?"}),
+    el("div",{class:"mut",text:typeLabel(typeOf(it.typeId))+" · "+fmtDT(it.start)}),
+    el("div",{class:"row",style:"margin-top:14px"},[
+      el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+      el("button",{class:"sec dng",text:"Löschen",onclick:function(){
+        state.items=state.items.filter(function(x){return x.id!==it.id});save();closeDlg();render();
+      }})
+    ])
+  ]);
+}
+
+function typeDialog(after){
+  var size=el("select",{},SIZES.map(function(s){return el("option",{value:s,text:s==="anderes"?"andere Größe":"Größe "+s})}));
+  var brand=el("input",{type:"text",placeholder:"z. B. Rayovac, Duracell, Power One",maxlength:"40"});
+  var price=el("input",{type:"number",inputmode:"decimal",step:"0.01",min:"0",placeholder:"optional, z. B. 0,95"});
+  var err=el("div",{class:"warn",style:"display:none"});
+  openDlg([
+    el("h2",{text:"Neuer Batterietyp"}),
+    el("label",{text:"Größe (Farbcode: 10 gelb · 312 braun · 13 orange · 675 blau)"}),size,
+    el("label",{text:"Marke / Bezeichnung"}),brand,
+    el("label",{text:"Preis pro Batterie in € (für Kosten je Tag)"}),price,
+    err,
+    el("div",{class:"row",style:"margin-top:14px"},[
+      el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+      el("button",{class:"pri",style:"margin-top:0",text:"Anlegen",onclick:function(){
+        var b=brand.value.trim();
+        var p=price.value?parseFloat(String(price.value).replace(",",".")):null;
+        if(!b&&size.value==="anderes"){err.textContent="Bitte Marke oder Größe angeben.";err.style.display="block";return}
+        var t={id:uid(),size:size.value==="anderes"?"":size.value,brand:b,price:(p!=null&&!isNaN(p))?p:null};
+        state.types.push(t);save();closeDlg();if(after)after(t);else render();
+      }})
+    ])
+  ]);
+}
+
+/* ---------- Ansichten ---------- */
+function viewRec(m){
+  var active=state.items.filter(function(i){return i.end==null}).sort(function(a,b){return a.start-b.start});
+
+  var typeSel=el("select",{},[]);
+  function fillTypes(sel){
+    typeSel.textContent="";
+    state.types.forEach(function(t){var o=el("option",{value:t.id,text:typeLabel(t)});if(sel===t.id)o.selected=true;typeSel.appendChild(o)});
+  }
+  fillTypes();
+  var ear=el("select",{},[el("option",{value:"",text:"–"}),el("option",{value:"links",text:"links"}),el("option",{value:"rechts",text:"rechts"})]);
+  var start=el("input",{type:"datetime-local",value:toInput(Date.now())});
+  var note=el("input",{type:"text",maxlength:"200",placeholder:"optional, z. B. Folie 1 Min. vorher abgezogen"});
+  var expIn=el("input",{type:"month"});
+  var err=el("div",{class:"warn",style:"display:none"});
+
+  var c1=el("div",{class:"card"},[el("h2",{text:"Neue Batterie einlegen – Aufzeichnung starten"})]);
+  if(!state.types.length){
+    c1.appendChild(el("div",{class:"empty",text:"Zuerst einen Batterietyp anlegen."}));
+    c1.appendChild(el("button",{class:"pri",text:"Batterietyp anlegen",onclick:function(){typeDialog()}}));
+  }else{
+    c1.appendChild(el("label",{text:"Batterietyp"}));
+    c1.appendChild(el("div",{class:"row"},[typeSel,el("button",{class:"sec",style:"flex:0 0 auto",text:"+ Typ",onclick:function(){typeDialog(function(t){render()})}})]));
+    c1.appendChild(el("div",{class:"row"},[
+      el("div",{},[el("label",{text:"Ohr / Gerät"}),ear]),
+      el("div",{},[el("label",{text:"Start (Einlegen)"}),start])
+    ]));
+    c1.appendChild(el("label",{text:"Ablaufdatum (MHD) der Batterie – steht auf Packung oder Folie"}));c1.appendChild(expIn);
+    c1.appendChild(el("label",{text:"Notiz"}));c1.appendChild(note);
+    c1.appendChild(err);
+    c1.appendChild(el("button",{class:"pri",text:"Aufzeichnung starten",onclick:function(){
+      var s=fromInput(start.value);
+      if(s==null){err.textContent="Bitte einen gültigen Start angeben.";err.style.display="block";return}
+      if(s>Date.now()+60000){err.textContent="Der Start liegt in der Zukunft.";err.style.display="block";return}
+      var dupe=active.find(function(a){return a.ear===ear.value&&ear.value!==""});
+      if(dupe){err.textContent="Für das "+ear.value+"e Ohr läuft schon eine Aufzeichnung – bitte zuerst beenden.";err.style.display="block";return}
+      state.items.push({id:uid(),typeId:typeSel.value,ear:ear.value,start:s,end:null,reason:"",note:note.value.trim(),expiry:expIn.value||"",pauses:[]});
+      save();render();
+    }}));
+    c1.appendChild(el("div",{class:"note",text:"Beginn = erstes Einlegen. Nachts: „Pause“ tippen, wenn Sie die Batterie hochklappen, morgens „Weiter“. Die Pausen werden von der Laufzeit abgezogen."}));
+  }
+  m.appendChild(c1);
+
+  var c2=el("div",{class:"card"},[el("h2",{text:"Läuft gerade ("+active.length+")"})]);
+  if(!active.length)c2.appendChild(el("div",{class:"empty",text:"Keine laufende Aufzeichnung."}));
+  active.forEach(function(it){
+    var paused=isPaused(it);
+    var dur=el("div",{class:"big",text:fmtDur(netMs(it,Date.now()))});
+    if(!paused)dur.setAttribute("data-live",it.id);
+    var ps=pausesOf(it);
+    c2.appendChild(el("div",{class:"item"},[
+      el("div",{class:"act"},[
+        el("div",{},[
+          el("div",{},[el("strong",{text:typeLabel(typeOf(it.typeId))}),it.ear?el("span",{class:"pill",style:"margin-left:6px",text:it.ear}):null]),
+          el("div",{class:"mut",text:"seit "+fmtDT(it.start)+(it.expiry?" · MHD "+fmtExp(it.expiry):"")}),
+          dur,
+          el("div",{class:"mut",text:"Nettolaufzeit (ohne Pausen)"+(paused?" · pausiert seit "+fmtDT(ps[ps.length-1].from):"")+" · Pausen gesamt "+fmtDur(pauseMs(it,Date.now()))})
+        ]),
+        el("div",{style:"display:flex;flex-direction:column;gap:6px"},[
+          el("button",{class:paused?"pri":"sec",style:paused?"margin-top:0;padding:9px 12px":"",text:paused?"Weiter":"Pause",onclick:function(){
+            var now=Date.now();
+            if(paused){ps[ps.length-1].to=now}else{ps.push({from:now,to:null})}
+            save();render();
+          }}),
+          el("button",{class:"sec",text:"Ende",onclick:function(){endDialog(it)}})
+        ])
+      ])
+    ]));
+  });
+  m.appendChild(c2);
+}
+
+function viewStat(m){
+  var st=stats();
+  var openN=state.items.filter(function(i){return i.end==null}).length;
+  var c=el("div",{class:"card"},[el("h2",{text:"Laufzeit je Batterietyp"})]);
+  if(!st.length){
+    c.appendChild(el("div",{class:"empty",text:"Noch keine abgeschlossene Aufzeichnung. Sobald eine Batterie leer ist, erscheint hier die Statistik."}));
+    m.appendChild(c);return;
+  }
+  var mx=Math.max.apply(null,st.map(function(x){return x.avg}));
+  st.forEach(function(x){
+    c.appendChild(el("div",{class:"barrow"},[
+      el("div",{class:"t"},[el("span",{text:x.label}),el("span",{text:"Ø "+fmtDur(x.avg)+" (n="+x.n+")"})]),
+      el("div",{class:"bar",style:"width:"+Math.max(2,Math.round(x.avg/mx*100))+"%"})
+    ]));
+  });
+  m.appendChild(c);
+
+  var tb=el("table",{},[
+    el("thead",{},[el("tr",{},["Typ","n","Ø netto","Median","Min","Max"].map(function(h){return el("th",{text:h})}))]),
+    el("tbody",{},st.map(function(x){
+      return el("tr",{},[x.label,String(x.n),fmtDur(x.avg),fmtDur(x.med),fmtDur(x.min),fmtDur(x.max)].map(function(v){return el("td",{text:v})}));
+    }))
+  ]);
+  var c2=el("div",{class:"card"},[el("h2",{text:"Kennzahlen"}),tb]);
+  var anyRest=st.some(function(x){return x.rest!=null});
+  if(anyRest){
+    c2.appendChild(el("div",{class:"mut",style:"margin-top:10px",text:"Ø Restlaufzeit bis MHD beim Einlegen: "+st.filter(function(x){return x.rest!=null}).map(function(x){return x.label+" "+x.rest.toFixed(1).replace(".",",")+" Mon."}).join(" · ")}));
+  }
+  var few=st.some(function(x){return x.n<3});
+  if(few)c2.appendChild(el("div",{class:"warn",text:"Bei weniger als 3 abgeschlossenen Batterien je Typ ist der Vergleich unsicher."}));
+  c2.appendChild(el("div",{class:"note",text:"Laufzeit netto = Ende minus Start minus Pausen (Gerät aus), in Tagen (T) und Stunden (h). Laufende Aufzeichnungen ("+openN+") sind nicht enthalten."}));
+  m.appendChild(c2);
+
+  var ex=statsByExpiry();
+  if(ex.length){
+    var c4=el("div",{class:"card"},[el("h2",{text:"Nach Ablaufdatum (MHD)"})]);
+    c4.appendChild(el("table",{},[
+      el("thead",{},[el("tr",{},["Typ","MHD","n","Ø netto"].map(function(h){return el("th",{text:h})}))]),
+      el("tbody",{},ex.map(function(x){return el("tr",{},[x.label,fmtExp(x.exp),String(x.n),fmtDur(x.avg)].map(function(v){return el("td",{text:v})}))}))
+    ]));
+    c4.appendChild(el("div",{class:"note",text:"Zeigt, ob Batterien kurz vor dem Ablaufdatum kürzer halten als frische."}));
+    m.appendChild(c4);
+  }
+  var priced=st.filter(function(x){return x.price});
+  if(priced.length){
+    var c3=el("div",{class:"card"},[el("h2",{text:"Kosten je Tag"})]);
+    c3.appendChild(el("table",{},[
+      el("thead",{},[el("tr",{},["Typ","Preis","€ pro Tag"].map(function(h){return el("th",{text:h})}))]),
+      el("tbody",{},priced.map(function(x){
+        var days=x.avg/86400000;if(days<=0)days=1/24;
+        return el("tr",{},[x.label,x.price.toFixed(2).replace(".",",")+" €",(x.price/days).toFixed(2).replace(".",",")+" €"].map(function(v){return el("td",{text:v})}));
+      }))
+    ]));
+    c3.appendChild(el("div",{class:"note",text:"Preis geteilt durch durchschnittliche Laufzeit in Tagen."}));
+    m.appendChild(c3);
+  }
+}
+
+function csvText(){
+  var q=function(s){s=String(s==null?"":s);return /[;"\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
+  var rows=[["Typ","Ohr","Start","Ende","MHD","Netto_Stunden","Pausen_Stunden","Grund","Notiz"].join(";")];
+  state.items.slice().sort(function(a,b){return a.start-b.start}).forEach(function(i){
+    rows.push([q(typeLabel(typeOf(i.typeId))),q(i.ear),fmtDT(i.start),i.end!=null?fmtDT(i.end):"",fmtExp(i.expiry),i.end!=null?(netMs(i,0)/3600000).toFixed(1).replace(".",","):"",(pauseMs(i,Date.now())/3600000).toFixed(1).replace(".",","),q(i.reason),q(i.note)].join(";"));
+  });
+  return rows.join("\n");
+}
+
+function viewHist(m){
+  var items=state.items.slice().sort(function(a,b){return b.start-a.start});
+  var c=el("div",{class:"card"},[el("h2",{text:"Alle Aufzeichnungen ("+items.length+")"})]);
+  if(!items.length)c.appendChild(el("div",{class:"empty",text:"Noch keine Einträge."}));
+  items.forEach(function(it){
+    c.appendChild(el("div",{class:"item"},[
+      el("div",{class:"act"},[
+        el("div",{},[
+          el("div",{},[el("strong",{text:typeLabel(typeOf(it.typeId))}),it.ear?el("span",{class:"pill",style:"margin-left:6px",text:it.ear}):null]),
+          el("div",{class:"mut",text:fmtDT(it.start)+" → "+(it.end!=null?fmtDT(it.end):"läuft noch")}),
+          el("div",{text:it.end!=null?"Netto "+fmtDur(netMs(it,0))+" (Kalender "+fmtDur(it.end-it.start)+")"+(it.reason?" · "+it.reason:""):"Netto bisher "+fmtDur(netMs(it,Date.now()))+(isPaused(it)?" · pausiert":"")}),
+          el("div",{class:"mut",text:"MHD "+fmtExp(it.expiry)+" · "+pausesOf(it).length+" Pausen"}),
+          it.note?el("div",{class:"mut",text:it.note}):null
+        ]),
+        el("div",{style:"display:flex;gap:6px"},[
+          el("button",{class:"sec",text:"Ändern",onclick:function(){editDialog(it)}}),
+          el("button",{class:"sec dng",text:"✕","aria-label":"Löschen",onclick:function(){confirmDelete(it)}})
+        ])
+      ])
+    ]));
+  });
+  m.appendChild(c);
+
+  var out=el("textarea",{rows:"6",readonly:"readonly",style:"display:none"});
+  var msg=el("div",{class:"note"});
+  var c2=el("div",{class:"card"},[
+    el("h2",{text:"Export"}),
+    el("button",{class:"sec",text:"Als CSV kopieren (für Excel)",onclick:function(){
+      var t=csvText();out.value=t;out.style.display="block";
+      try{navigator.clipboard.writeText(t).then(function(){msg.textContent="Kopiert."},function(){out.select();msg.textContent="Text markiert – bitte manuell kopieren."})}
+      catch(e){out.select();msg.textContent="Text markiert – bitte manuell kopieren."}
+    }}),
+    out,msg
+  ]);
+  m.appendChild(c2);
+
+  var fin=el("input",{type:"file",accept:".json,application/json",style:"display:none"});
+  var bmsg=el("div",{class:"note",text:"Die Daten liegen nur auf diesem Handy. Laden Sie hin und wieder eine Sicherung herunter (z. B. einmal im Monat), damit bei Handywechsel oder Browser-Reset nichts verloren geht."});
+  fin.addEventListener("change",function(){
+    var f=fin.files&&fin.files[0];if(!f)return;
+    var rd=new FileReader();
+    rd.onload=function(){
+      try{
+        var o=JSON.parse(rd.result);
+        if(!o||!Array.isArray(o.items)||!Array.isArray(o.types))throw new Error("format");
+        openDlg([
+          el("h2",{text:"Sicherung einspielen?"}),
+          el("div",{class:"mut",text:o.items.length+" Einträge, "+o.types.length+" Typen. Die aktuellen Daten auf diesem Gerät werden ersetzt."}),
+          el("div",{class:"row",style:"margin-top:14px"},[
+            el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+            el("button",{class:"sec dng",text:"Ersetzen",onclick:function(){state.types=o.types;state.items=o.items;normalize();save();closeDlg();render()}})
+          ])
+        ]);
+      }catch(e){bmsg.textContent="Die Datei ist keine gültige Sicherung."}
+      fin.value="";
+    };
+    rd.readAsText(f);
+  });
+  var c3=el("div",{class:"card"},[
+    el("h2",{text:"Sicherung"}),
+    el("div",{class:"row"},[
+      el("button",{class:"sec",text:"Sicherung herunterladen",onclick:function(){
+        var blob=new Blob([JSON.stringify({version:1,types:state.types,items:state.items})],{type:"application/json"});
+        var u=URL.createObjectURL(blob),a=document.createElement("a"),d=new Date();
+        a.href=u;a.download="hoergeraet-batterien-"+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+".json";
+        document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000);
+        bmsg.textContent="Sicherung erzeugt – prüfen Sie im Download-Ordner, ob die Datei da ist.";
+      }}),
+      el("button",{class:"sec",text:"Sicherung einspielen",onclick:function(){fin.click()}})
+    ]),
+    fin,bmsg
+  ]);
+  m.appendChild(c3);
+}
+
+function render(){
+  var m=document.getElementById("main");
+  m.textContent="";
+  if(store.note)m.appendChild(el("div",{class:"warn",text:store.note}));
+  if(tab==="rec")viewRec(m);else if(tab==="stat")viewStat(m);else viewHist(m);
+  Array.prototype.forEach.call(document.querySelectorAll("#nav button"),function(b){b.classList.toggle("on",b.getAttribute("data-t")===tab)});
+}
+
+document.getElementById("nav").addEventListener("click",function(e){
+  var t=e.target.getAttribute&&e.target.getAttribute("data-t");
+  if(t){tab=t;render()}
+});
+
+setInterval(function(){
+  Array.prototype.forEach.call(document.querySelectorAll("[data-live]"),function(n){
+    var it=state.items.find(function(x){return x.id===n.getAttribute("data-live")});
+    if(it)n.textContent=fmtDur(netMs(it,Date.now()));
+  });
+},30000);
+
+render();
+if("serviceWorker" in navigator&&location.protocol==="https:"){window.addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){})})}
+initStore().then(function(){normalize();render()});
+})();
+</script>
+</body>
+</html>
