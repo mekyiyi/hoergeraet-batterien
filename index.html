@@ -56,7 +56,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <body>
 <header>
   <h1>Hörgerät-Batterien</h1>
-  <div class="sub">Laufzeit je Batterietyp – Beginn und Ende der Aufzeichnung · Lager · v1.1</div>
+  <div class="sub">Laufzeit je Batterietyp – Beginn und Ende der Aufzeichnung · Lager · v1.2</div>
 </header>
 <nav id="nav">
   <button data-t="rec" class="on">Aufzeichnung</button>
@@ -559,7 +559,7 @@ function viewHist(m){
   m.appendChild(c2);
 
   var fin=el("input",{type:"file",accept:".json,application/json",style:"display:none"});
-  var bmsg=el("div",{class:"note",text:"Die Daten liegen nur auf diesem Handy. Laden Sie hin und wieder eine Sicherung herunter (z. B. einmal im Monat), damit bei Handywechsel oder Browser-Reset nichts verloren geht."});
+  var bmsg=el("div",{class:"note",text:"Die Daten liegen nur auf diesem Handy. „Daten sichern“ speichert alle Daten als Datei auf dem Handy, „Daten wiederherstellen“ liest eine solche Datei wieder ein und ersetzt die aktuellen Daten. Sichern Sie hin und wieder (z. B. einmal im Monat), damit bei Handywechsel oder Browser-Reset nichts verloren geht."});
   fin.addEventListener("change",function(){
     var f=fin.files&&fin.files[0];if(!f)return;
     var rd=new FileReader();
@@ -568,11 +568,11 @@ function viewHist(m){
         var o=JSON.parse(rd.result);
         if(!o||!Array.isArray(o.items)||!Array.isArray(o.types))throw new Error("format");
         openDlg([
-          el("h2",{text:"Sicherung einspielen?"}),
+          el("h2",{text:"Daten wiederherstellen?"}),
           el("div",{class:"mut",text:o.items.length+" Einträge, "+o.types.length+" Typen"+((o.stock&&Array.isArray(o.stock.lots))?", Lager mit "+o.stock.lots.length+" Chargen":"")+". Die aktuellen Daten auf diesem Gerät werden ersetzt."+((o.stock&&Array.isArray(o.stock.lots))?"":" Diese ältere Sicherung enthält kein Lager – Ihr Lager bleibt unverändert.")}),
           el("div",{class:"row",style:"margin-top:14px"},[
             el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
-            el("button",{class:"sec dng",text:"Ersetzen",onclick:function(){state.types=o.types;state.items=o.items;if(o.stock&&Array.isArray(o.stock.lots)){state.stock=o.stock;state.moves=o.moves||[]}normalize();save();closeDlg();render()}})
+            el("button",{class:"sec dng",text:"Jetzt ersetzen",onclick:function(){state.types=o.types;state.items=o.items;if(o.stock&&Array.isArray(o.stock.lots)){state.stock=o.stock;state.moves=o.moves||[]}normalize();save();closeDlg();render()}})
           ])
         ]);
       }catch(e){bmsg.textContent="Die Datei ist keine gültige Sicherung."}
@@ -583,14 +583,14 @@ function viewHist(m){
   var c3=el("div",{class:"card"},[
     el("h2",{text:"Sicherung"}),
     el("div",{class:"row"},[
-      el("button",{class:"sec",text:"Sicherung herunterladen",onclick:function(){
+      el("button",{class:"sec",text:"Daten sichern (Datei speichern)",onclick:function(){
         var blob=new Blob([JSON.stringify({version:2,types:state.types,items:state.items,stock:state.stock,moves:state.moves})],{type:"application/json"});
         var u=URL.createObjectURL(blob),a=document.createElement("a"),d=new Date();
         a.href=u;a.download="hoergeraet-batterien-"+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+".json";
         document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000);
-        bmsg.textContent="Sicherung erzeugt – prüfen Sie im Download-Ordner, ob die Datei da ist.";
+        bmsg.textContent="Sicherungsdatei gespeichert – prüfen Sie im Download-Ordner, ob die Datei da ist.";
       }}),
-      el("button",{class:"sec",text:"Sicherung einspielen",onclick:function(){fin.click()}})
+      el("button",{class:"sec",text:"Daten wiederherstellen (aus Datei)",onclick:function(){fin.click()}})
     ]),
     fin,bmsg
   ]);
