@@ -20,7 +20,7 @@ header{padding:14px 16px 6px}
 h1{font-size:20px;margin:0}
 .sub{color:var(--mut);font-size:13px;margin-top:2px}
 nav{display:flex;gap:6px;padding:8px 12px;position:sticky;top:0;background:var(--bg);z-index:5}
-nav button{flex:1;padding:10px 6px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;font:inherit;font-weight:600}
+nav button{flex:1 1 auto;min-width:0;padding:10px 4px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;font:inherit;font-size:13px;font-weight:600;white-space:nowrap}
 nav button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 main{padding:4px 12px 40px;max-width:720px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
@@ -56,11 +56,12 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <body>
 <header>
   <h1>Hörgerät-Batterien</h1>
-  <div class="sub">Laufzeit je Batterietyp – Beginn und Ende der Aufzeichnung</div>
+  <div class="sub">Laufzeit je Batterietyp – Beginn und Ende der Aufzeichnung · Lager · v1.1</div>
 </header>
 <nav id="nav">
   <button data-t="rec" class="on">Aufzeichnung</button>
   <button data-t="stat">Statistik</button>
+  <button data-t="lag">Lager</button>
   <button data-t="hist">Verlauf</button>
 </nav>
 <main id="main"></main>
@@ -72,7 +73,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 "use strict";
 var SIZES=["10","312","13","675","anderes"];
 var REASONS=["Warnton / Batterie leer","Gerät ausgefallen","Vorzeitig gewechselt","Sonstiges"];
-var state={types:[],items:[]};
+var state={types:[],items:[],stock:{lots:[],min:null,est:null},moves:[]};
+var DAY=86400000;
 var tab="rec";
 var store={mode:"memory",ref:null,uid:null,note:""};
 var saving=false,dirty=false;
@@ -118,12 +120,22 @@ function expiryMs(it){
 function fmtExp(v){var m=/^(\d{4})-(\d{2})$/.exec(v||"");return m?m[2]+"/"+m[1]:"–"}
 function typeOf(id){return state.types.find(function(t){return t.id===id})}
 function typeLabel(t){if(!t)return "(gelöscht)";return (t.size?"Größe "+t.size:"")+(t.brand?" · "+t.brand:"")}
+function fmtDate(ms){var d=new Date(ms);return pad(d.getDate())+"."+pad(d.getMonth()+1)+"."+d.getFullYear()}
+function fmtNum(x,dec){return x.toFixed(dec).replace(".",",")}
+function lotOf(id){return state.stock.lots.find(function(l){return l.id===id})}
+function lotLabel(l){return typeLabel(typeOf(l.typeId))+" · MHD "+fmtExp(l.expiry)+" · "+l.qty+" Stück"}
+function expKey(l){var e=expiryMs(l);return e==null?8e15:e}
+function availLots(){return state.stock.lots.filter(function(l){return l.qty>0}).sort(function(a,b){return expKey(a)-expKey(b)})}
+function logMove(lot,delta,why){
+  state.moves.push({id:uid(),ts:Date.now(),lotId:lot.id,lab:typeLabel(typeOf(lot.typeId))+" · MHD "+fmtExp(lot.expiry),delta:delta,why:why});
+  if(state.moves.length>500)state.moves=state.moves.slice(-500);
+}
 
 /* ---------- Speicher ---------- */
 async function initStore(){
   try{
     var raw=localStorage.getItem("hg_batterien_v1");
-    if(raw){var o=JSON.parse(raw);state.types=o.types||[];state.items=o.items||[]}
+    if(raw){var o=JSON.parse(raw);state.types=o.types||[];state.items=o.items||[];state.stock=o.stock||state.stock;state.moves=o.moves||[]}
     store.mode="local";
     try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   }catch(e){
@@ -131,7 +143,14 @@ async function initStore(){
     store.note="Speichern auf diesem Gerät nicht möglich – Daten gehen beim Schließen verloren. Bitte regelmäßig eine Sicherung herunterladen.";
   }
 }
-function normalize(){state.items.forEach(function(i){pausesOf(i)})}
+function normalize(){
+  state.items.forEach(function(i){pausesOf(i)});
+  var s=state.stock;
+  if(!s||!Array.isArray(s.lots))s=state.stock={lots:[],min:null,est:null};
+  if(s.min===undefined)s.min=null;
+  if(s.est===undefined)s.est=null;
+  if(!Array.isArray(state.moves))state.moves=[];
+}
 async function save(){
   dirty=true;
   if(saving)return;
@@ -139,7 +158,7 @@ async function save(){
   try{
     while(dirty){
       dirty=false;
-      var payload=JSON.parse(JSON.stringify({types:state.types,items:state.items}));
+      var payload=JSON.parse(JSON.stringify({types:state.types,items:state.items,stock:state.stock,moves:state.moves}));
       if(store.mode==="local"){
         try{localStorage.setItem("hg_batterien_v1",JSON.stringify(payload))}
         catch(e){store.mode="memory";store.note="Speichern fehlgeschlagen (Speicher voll oder gesperrt). Bitte sofort eine Sicherung herunterladen.";render()}
@@ -174,6 +193,48 @@ function statsByExpiry(){
     var p=k.split("|"),a=by[k];
     return{label:typeLabel(typeOf(p[0])),exp:p[1],n:a.length,avg:a.reduce(function(s,x){return s+x},0)/a.length};
   }).sort(function(x,y){return x.label<y.label?-1:x.label>y.label?1:(x.exp<y.exp?-1:1)});
+}
+
+/* ---------- Lager-Prognose ---------- */
+var TQ=[0,12.706,4.303,3.182,2.776,2.571,2.447,2.365,2.306,2.262,2.228,2.201,2.179,2.160,2.145,2.131,2.120,2.110,2.101,2.093,2.086];
+function tq(df){return df<1?null:(df<=20?TQ[df]:2.04)}
+function simulate(lots,avg,now){
+  var k=0,wasted=0,bad=[];
+  lots.forEach(function(l){
+    var e=expiryMs(l),ts=now+k*avg*DAY,valid;
+    if(e==null)valid=l.qty;
+    else if(e<ts)valid=0;
+    else valid=Math.min(l.qty,Math.floor((e-ts)/(avg*DAY))+1);
+    k+=valid;
+    if(l.qty-valid>0){wasted+=l.qty-valid;bad.push({lot:l,lost:l.qty-valid})}
+  });
+  return{usable:k,wasted:wasted,bad:bad,usableDays:k*avg};
+}
+function forecast(){
+  var now=Date.now();
+  var lots=availLots();
+  var N=lots.reduce(function(s,l){return s+l.qty},0);
+  var used=done().filter(function(it){return it.reason!=="Vorzeitig gewechselt"&&it.reason!=="Gerät ausgefallen"})
+    .sort(function(a,b){return b.end-a.end}).slice(0,10);
+  var n=used.length,avg=null,sd=null,src="";
+  if(n>=3||(n>=1&&!(state.stock.est>0))){
+    var a=used.map(function(i){return (i.end-i.start)/DAY});
+    avg=a.reduce(function(s,x){return s+x},0)/n;
+    if(n>=2)sd=Math.sqrt(a.reduce(function(s,x){return s+(x-avg)*(x-avg)},0)/(n-1));
+    src="gemessen";
+  }else if(state.stock.est>0){avg=state.stock.est;src="geschätzt"}
+  var r={N:N,n:n,avg:null,sd:sd,src:src,now:now};
+  if(!(avg>0)||N===0)return r;
+  r.avg=avg;
+  var mid=N*avg,lo,hi;
+  r.rough=false;
+  if(sd!=null&&n>=2){
+    var half=tq(n-1)*sd*Math.sqrt(N+N*N/n);
+    lo=Math.max(0,mid-half);hi=mid+half;
+  }else{lo=mid*0.7;hi=mid*1.3;r.rough=true}
+  r.lo=lo;r.mid=mid;r.hi=hi;
+  r.sim=simulate(lots,avg,now);
+  return r;
 }
 
 /* ---------- Dialog ---------- */
@@ -268,9 +329,12 @@ function confirmDelete(it){
   openDlg([
     el("h2",{text:"Eintrag löschen?"}),
     el("div",{class:"mut",text:typeLabel(typeOf(it.typeId))+" · "+fmtDT(it.start)}),
+    (it.lotId&&lotOf(it.lotId))?el("div",{class:"note",text:"Das beim Start entnommene Stück wird dem Lager wieder gutgeschrieben."}):null,
     el("div",{class:"row",style:"margin-top:14px"},[
       el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
       el("button",{class:"sec dng",text:"Löschen",onclick:function(){
+        var lt=it.lotId?lotOf(it.lotId):null;
+        if(lt){lt.qty+=1;logMove(lt,1,"Eintrag gelöscht")}
         state.items=state.items.filter(function(x){return x.id!==it.id});save();closeDlg();render();
       }})
     ])
@@ -316,6 +380,20 @@ function viewRec(m){
   var note=el("input",{type:"text",maxlength:"200",placeholder:"optional, z. B. Folie 1 Min. vorher abgezogen"});
   var expIn=el("input",{type:"month"});
   var err=el("div",{class:"warn",style:"display:none"});
+  var lotSel=el("select",{},[]);
+  function fillLots(selId){
+    lotSel.textContent="";
+    lotSel.appendChild(el("option",{value:"",text:"ohne Lagerabzug"}));
+    availLots().forEach(function(l){var o=el("option",{value:l.id,text:lotLabel(l)});if(l.id===selId)o.selected=true;lotSel.appendChild(o)});
+  }
+  function applyLot(){var l=lotOf(lotSel.value);if(l){typeSel.value=l.typeId;expIn.value=l.expiry||""}}
+  var firstLots=availLots();
+  if(firstLots.length){fillLots(firstLots[0].id);applyLot()}else fillLots("");
+  typeSel.addEventListener("change",function(){
+    var l=availLots().find(function(x){return x.typeId===typeSel.value});
+    fillLots(l?l.id:"");applyLot();
+  });
+  lotSel.addEventListener("change",applyLot);
 
   var c1=el("div",{class:"card"},[el("h2",{text:"Neue Batterie einlegen – Aufzeichnung starten"})]);
   if(!state.types.length){
@@ -324,6 +402,7 @@ function viewRec(m){
   }else{
     c1.appendChild(el("label",{text:"Batterietyp"}));
     c1.appendChild(el("div",{class:"row"},[typeSel,el("button",{class:"sec",style:"flex:0 0 auto",text:"+ Typ",onclick:function(){typeDialog(function(t){render()})}})]));
+    c1.appendChild(el("label",{text:"Aus Lager entnehmen (zieht 1 Stück ab, übernimmt Typ und MHD)"}));c1.appendChild(lotSel);
     c1.appendChild(el("div",{class:"row"},[
       el("div",{},[el("label",{text:"Ohr / Gerät"}),ear]),
       el("div",{},[el("label",{text:"Start (Einlegen)"}),start])
@@ -337,7 +416,10 @@ function viewRec(m){
       if(s>Date.now()+60000){err.textContent="Der Start liegt in der Zukunft.";err.style.display="block";return}
       var dupe=active.find(function(a){return a.ear===ear.value&&ear.value!==""});
       if(dupe){err.textContent="Für das "+ear.value+"e Ohr läuft schon eine Aufzeichnung – bitte zuerst beenden.";err.style.display="block";return}
-      state.items.push({id:uid(),typeId:typeSel.value,ear:ear.value,start:s,end:null,reason:"",note:note.value.trim(),expiry:expIn.value||"",pauses:[]});
+      var lot=lotSel.value?lotOf(lotSel.value):null;
+      var useLot=lot&&lot.qty>0;
+      state.items.push({id:uid(),typeId:typeSel.value,ear:ear.value,start:s,end:null,reason:"",note:note.value.trim(),expiry:expIn.value||"",pauses:[],lotId:useLot?lot.id:""});
+      if(useLot){lot.qty-=1;logMove(lot,-1,"Start Aufzeichnung")}
       save();render();
     }}));
     c1.appendChild(el("div",{class:"note",text:"Beginn = erstes Einlegen. Nachts: „Pause“ tippen, wenn Sie die Batterie hochklappen, morgens „Weiter“. Die Pausen werden von der Laufzeit abgezogen."}));
@@ -487,10 +569,10 @@ function viewHist(m){
         if(!o||!Array.isArray(o.items)||!Array.isArray(o.types))throw new Error("format");
         openDlg([
           el("h2",{text:"Sicherung einspielen?"}),
-          el("div",{class:"mut",text:o.items.length+" Einträge, "+o.types.length+" Typen. Die aktuellen Daten auf diesem Gerät werden ersetzt."}),
+          el("div",{class:"mut",text:o.items.length+" Einträge, "+o.types.length+" Typen"+((o.stock&&Array.isArray(o.stock.lots))?", Lager mit "+o.stock.lots.length+" Chargen":"")+". Die aktuellen Daten auf diesem Gerät werden ersetzt."+((o.stock&&Array.isArray(o.stock.lots))?"":" Diese ältere Sicherung enthält kein Lager – Ihr Lager bleibt unverändert.")}),
           el("div",{class:"row",style:"margin-top:14px"},[
             el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
-            el("button",{class:"sec dng",text:"Ersetzen",onclick:function(){state.types=o.types;state.items=o.items;normalize();save();closeDlg();render()}})
+            el("button",{class:"sec dng",text:"Ersetzen",onclick:function(){state.types=o.types;state.items=o.items;if(o.stock&&Array.isArray(o.stock.lots)){state.stock=o.stock;state.moves=o.moves||[]}normalize();save();closeDlg();render()}})
           ])
         ]);
       }catch(e){bmsg.textContent="Die Datei ist keine gültige Sicherung."}
@@ -502,7 +584,7 @@ function viewHist(m){
     el("h2",{text:"Sicherung"}),
     el("div",{class:"row"},[
       el("button",{class:"sec",text:"Sicherung herunterladen",onclick:function(){
-        var blob=new Blob([JSON.stringify({version:1,types:state.types,items:state.items})],{type:"application/json"});
+        var blob=new Blob([JSON.stringify({version:2,types:state.types,items:state.items,stock:state.stock,moves:state.moves})],{type:"application/json"});
         var u=URL.createObjectURL(blob),a=document.createElement("a"),d=new Date();
         a.href=u;a.download="hoergeraet-batterien-"+d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+".json";
         document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000);
@@ -515,11 +597,159 @@ function viewHist(m){
   m.appendChild(c3);
 }
 
+/* ---------- Lager ---------- */
+function lotDialog(lot,preType){
+  if(!state.types.length){typeDialog(function(){lotDialog(lot,preType)});return}
+  var want=preType||(lot&&lot.typeId);
+  var typeSel=el("select",{},state.types.map(function(t){var o=el("option",{value:t.id,text:typeLabel(t)});if(t.id===want)o.selected=true;return o}));
+  var exp=el("input",{type:"month",value:lot?(lot.expiry||""):""});
+  var qty=el("input",{type:"number",inputmode:"numeric",min:"0",step:"1",value:lot?String(lot.qty):""});
+  var err=el("div",{class:"warn",style:"display:none"});
+  var btns=[
+    el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+    el("button",{class:"pri",style:"margin-top:0",text:"Speichern",onclick:function(){
+      var q=parseInt(qty.value,10);
+      if(isNaN(q)||q<(lot?0:1)){err.textContent=lot?"Bitte eine Stückzahl ab 0 angeben.":"Bitte eine Menge ab 1 angeben.";err.style.display="block";return}
+      if(!exp.value){err.textContent="Bitte das Ablaufdatum (MHD) angeben – es steht auf der Packung.";err.style.display="block";return}
+      if(lot){
+        var delta=q-lot.qty;
+        lot.typeId=typeSel.value;lot.expiry=exp.value;lot.qty=q;
+        if(delta!==0)logMove(lot,delta,"Korrektur");
+      }else{
+        var ex=state.stock.lots.find(function(l){return l.typeId===typeSel.value&&l.expiry===exp.value});
+        if(ex){ex.qty+=q;logMove(ex,q,"Zugang")}
+        else{var nl={id:uid(),typeId:typeSel.value,expiry:exp.value,qty:q,added:Date.now()};state.stock.lots.push(nl);logMove(nl,q,"Zugang")}
+      }
+      save();closeDlg();render();
+    }})
+  ];
+  var nodes=[
+    el("h2",{text:lot?"Charge bearbeiten":"Zugang / neue Charge"}),
+    el("label",{text:"Batterietyp"}),
+    el("div",{class:"row"},[typeSel,el("button",{class:"sec",style:"flex:0 0 auto",type:"button",text:"+ Typ",onclick:function(){typeDialog(function(t){lotDialog(lot,t.id)})}})]),
+    el("label",{text:"Ablaufdatum (MHD) dieser Charge"}),exp,
+    el("label",{text:lot?"Bestand in Stück (zum Korrigieren ändern)":"Menge in Stück"}),qty,
+    err,
+    el("div",{class:"row",style:"margin-top:14px"},btns)
+  ];
+  if(lot)nodes.push(el("button",{class:"sec dng",type:"button",style:"margin-top:10px;width:100%",text:"Charge entfernen",onclick:function(){
+    openDlg([
+      el("h2",{text:"Charge entfernen?"}),
+      el("div",{class:"mut",text:lotLabel(lot)}),
+      el("div",{class:"row",style:"margin-top:14px"},[
+        el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+        el("button",{class:"sec dng",text:"Entfernen",onclick:function(){
+          logMove(lot,-lot.qty,"Charge entfernt");
+          state.stock.lots=state.stock.lots.filter(function(l){return l.id!==lot.id});
+          save();closeDlg();render();
+        }})
+      ])
+    ]);
+  }}));
+  openDlg(nodes);
+}
+
+function settingsDialog(){
+  var S=state.stock;
+  var est=el("input",{type:"number",inputmode:"decimal",min:"0",step:"0.1",value:S.est>0?String(S.est):"",placeholder:"optional, z. B. 7"});
+  var mn=el("input",{type:"number",inputmode:"numeric",min:"0",step:"1",value:S.min!=null?String(S.min):"",placeholder:"optional, z. B. 20"});
+  openDlg([
+    el("h2",{text:"Schätzwert & Mindestbestand"}),
+    el("label",{text:"Schätzwert: Kalendertage je Batterie (gilt nur, solange weniger als 3 Batterien gemessen sind)"}),est,
+    el("label",{text:"Mindestbestand in Stück (darunter erscheint eine Warnung)"}),mn,
+    el("div",{class:"row",style:"margin-top:14px"},[
+      el("button",{class:"sec",text:"Abbrechen",onclick:closeDlg}),
+      el("button",{class:"pri",style:"margin-top:0",text:"Speichern",onclick:function(){
+        var e=parseFloat(String(est.value).replace(",","."));
+        var m=parseInt(mn.value,10);
+        S.est=(!isNaN(e)&&e>0)?e:null;
+        S.min=(!isNaN(m)&&m>=0)?m:null;
+        save();closeDlg();render();
+      }})
+    ])
+  ]);
+}
+
+function viewStock(m){
+  var S=state.stock,f=forecast(),now=f.now;
+  var c=el("div",{class:"card"},[el("h2",{text:"Reichweite des Vorrats"})]);
+  if(f.N===0){
+    c.appendChild(el("div",{class:"empty",text:S.lots.length?"Kein Bestand mehr im Lager.":"Noch kein Bestand erfasst. Tragen Sie Ihre vorhandenen Batterien als Zugang ein."}));
+  }else{
+    c.appendChild(el("div",{class:"mut",text:"Vorrat: "+f.N+" Stück (ein Gerät)"}));
+    if(f.avg==null){
+      c.appendChild(el("div",{class:"warn",text:"Noch keine Prognose möglich: Es fehlt eine abgeschlossene Batterie. Sie können unter „Schätzwert & Mindestbestand“ einen Schätzwert (Tage je Batterie) eintragen."}));
+    }else{
+      c.appendChild(el("div",{class:"big",style:"font-size:19px;margin-top:6px",text:"von "+fmtDate(now+f.lo*DAY)+" bis "+fmtDate(now+f.hi*DAY)}));
+      c.appendChild(el("div",{class:"mut",text:"Mitte (Ø-Verbrauch): "+fmtDate(now+f.mid*DAY)}));
+      var rows=[
+        ["Datum",fmtDate(now+f.lo*DAY),fmtDate(now+f.mid*DAY),fmtDate(now+f.hi*DAY)],
+        ["Tage",String(Math.round(f.lo)),String(Math.round(f.mid)),String(Math.round(f.hi))],
+        ["Wochen",fmtNum(f.lo/7,1),fmtNum(f.mid/7,1),fmtNum(f.hi/7,1)],
+        ["Monate",fmtNum(f.lo/30.4375,1),fmtNum(f.mid/30.4375,1),fmtNum(f.hi/30.4375,1)]
+      ];
+      c.appendChild(el("table",{style:"margin-top:8px"},[
+        el("thead",{},[el("tr",{},["","früh","Mitte","spät"].map(function(h){return el("th",{text:h})}))]),
+        el("tbody",{},rows.map(function(r){return el("tr",{},r.map(function(v){return el("td",{text:v})}))}))
+      ]));
+      var basis=f.src==="gemessen"
+        ?"Grundlage: Ø "+fmtNum(f.avg,1)+" Kalendertage je Batterie aus den letzten "+f.n+" abgeschlossenen Batterien"+(f.sd!=null?" (Streuung ±"+fmtNum(f.sd,1)+" Tage)":"")+"."
+        :"Grundlage: Ihr Schätzwert von "+fmtNum(f.avg,1)+" Kalendertagen je Batterie, keine Messung.";
+      c.appendChild(el("div",{class:"note",text:basis}));
+      c.appendChild(el("div",{class:"note",text:f.rough
+        ?"Der Bereich ist hier nur eine grobe Annahme von ±30 %, weil für eine Berechnung zu wenige Messwerte vorliegen."
+        :"Vertrauensbereich 95 %: Bei gleichbleibendem Verbrauch liegt das Ende des Vorrats mit etwa 95 % Wahrscheinlichkeit zwischen „früh“ und „spät“."}));
+      if(f.src==="gemessen"&&f.n<5)c.appendChild(el("div",{class:"warn",text:"Vorläufig: Es liegen erst "+f.n+" abgeschlossene Batterien vor. Der Bereich wird mit jeder weiteren Batterie enger."}));
+      if(f.sim.wasted>0){
+        c.appendChild(el("div",{class:"warn",text:"Ablaufdatum: Von "+f.N+" Stück laufen bei Ø-Verbrauch voraussichtlich "+f.sim.wasted+" ab, bevor sie gebraucht werden ("+f.sim.bad.map(function(b){return b.lost+"× "+typeLabel(typeOf(b.lot.typeId))+" MHD "+fmtExp(b.lot.expiry)}).join(", ")+"). Nutzbar reicht der Vorrat dann nur bis ca. "+fmtDate(now+f.sim.usableDays*DAY)+"."}));
+      }
+    }
+    if(S.min!=null&&f.N<S.min)c.appendChild(el("div",{class:"warn",text:"Unter dem Mindestbestand von "+S.min+" Stück – bitte nachbestellen."}));
+  }
+  c.appendChild(el("div",{class:"row",style:"margin-top:12px"},[
+    el("button",{class:"pri",style:"margin-top:0",text:"+ Zugang / neue Charge",onclick:function(){lotDialog(null)}}),
+    el("button",{class:"sec",text:"Schätzwert & Mindestbestand",onclick:settingsDialog})
+  ]));
+  c.appendChild(el("div",{class:"note",text:"Berechnet wird mit der Kalenderzeit je Batterie (Start bis Ende, auch die Nachtpausen), denn so schnell wird der Vorrat tatsächlich weniger. Nicht gezählt werden Batterien, die vorzeitig gewechselt wurden oder bei denen das Gerät ausgefallen ist. Die gerade laufende Batterie ist nicht im Vorrat."}));
+  m.appendChild(c);
+
+  var c2=el("div",{class:"card"},[el("h2",{text:"Bestand je Charge"})]);
+  var lots=S.lots.slice().sort(function(a,b){return expKey(a)-expKey(b)});
+  if(!lots.length)c2.appendChild(el("div",{class:"empty",text:"Noch keine Charge."}));
+  else{
+    c2.appendChild(el("table",{},[
+      el("thead",{},[el("tr",{},["Typ","MHD","Stück",""].map(function(h){return el("th",{text:h})}))]),
+      el("tbody",{},lots.map(function(l){
+        return el("tr",{},[
+          el("td",{text:typeLabel(typeOf(l.typeId))}),
+          el("td",{text:fmtExp(l.expiry)}),
+          el("td",{text:String(l.qty)}),
+          el("td",{},[el("button",{class:"sec",text:"Ändern",onclick:function(){lotDialog(l)}})])
+        ]);
+      }))
+    ]));
+    c2.appendChild(el("div",{class:"note",text:"Beim Start einer Aufzeichnung wird zuerst die Charge mit dem frühesten Ablaufdatum vorgeschlagen."}));
+  }
+  m.appendChild(c2);
+
+  var mv=state.moves.slice(-12).reverse();
+  if(mv.length){
+    var c3=el("div",{class:"card"},[el("h2",{text:"Letzte Lagerbewegungen"})]);
+    mv.forEach(function(x){
+      c3.appendChild(el("div",{class:"item"},[
+        el("div",{text:(x.delta>0?"+":"")+x.delta+" · "+x.why}),
+        el("div",{class:"mut",text:fmtDT(x.ts)+" · "+x.lab})
+      ]));
+    });
+    m.appendChild(c3);
+  }
+}
+
 function render(){
   var m=document.getElementById("main");
   m.textContent="";
   if(store.note)m.appendChild(el("div",{class:"warn",text:store.note}));
-  if(tab==="rec")viewRec(m);else if(tab==="stat")viewStat(m);else viewHist(m);
+  if(tab==="rec")viewRec(m);else if(tab==="stat")viewStat(m);else if(tab==="lag")viewStock(m);else viewHist(m);
   Array.prototype.forEach.call(document.querySelectorAll("#nav button"),function(b){b.classList.toggle("on",b.getAttribute("data-t")===tab)});
 }
 
